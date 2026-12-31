@@ -16,7 +16,7 @@
 用 skills CLI 安装（推荐）：
 
 ```sh
-npx skills add <owner>/podcast-transcript-skill
+npx skills add Julian-lab-creator/podcast-transcript-skill
 ```
 
 或手动安装：把本仓库的 `SKILL.md` 复制到你的智能体技能目录下（具体路径取决于所用工具，如 `~/.muse/skills/podcast-transcript/SKILL.md` 或项目内的技能目录）。
