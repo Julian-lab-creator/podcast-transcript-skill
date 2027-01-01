@@ -1,152 +1,82 @@
 ---
 name: podcast-transcript
-description: 把播客整理成文字稿。用户给播客链接（小宇宙、Apple Podcasts、Spotify、喜马拉雅等）或音频文件，要求文字稿、逐字稿、转录、整理成文时使用。先搜现成文字稿，没有则下载音频、本地 faster-whisper 转录，再按 shownotes 时间线分章节校对整理。
+description: 把小宇宙、Apple Podcasts、Spotify、喜马拉雅等播客单集链接或音频文件整理为中文文字稿、逐字稿。先核对现成全文，缺稿时在当前环境用 CPU 转录，按 shownotes 分章、校对并交付 Markdown。
 ---
 
 # 播客文字稿
 
-把一期播客变成可读、可检索的中文文字稿。常规步骤（下载音频、装依赖、下模型、写文件）直接做完事后汇报，不要中途请示；涉及付费、登录账号、绕过访问控制时停下来说明。
+只处理公开可听的节目或用户提供的音频。在当前执行环境完成转录，音频和原文不外传。云端沙箱里的文件位于沙箱内。遇到登录、会员或付费限制就说明卡点，不绕过限制、不擅自接入外部转写服务。
 
-## 流程总览
+## 1. 先判断是否需要转录
 
-1. 先搜现成文字稿，有就直接用。
-2. 没有则提取音频直链并下载。
-3. 本地 faster-whisper 转录（中文）。
-4. 按 shownotes 时间线分章节，校对整理。
-5. 交付成品文件，报告路径、字数、存疑处。
+- 给了单集链接时，先读该页和 RSS。记录节目名、期号、标题、发布日期、时长、原链接，保留 shownotes 的时间线和专名。优先查看官方全文、字幕及 RSS 的 `<podcast:transcript>`。再用标题和「文字稿 / 逐字稿 / transcript」定向搜一次。
+- 核对期号、日期、开头和结尾。确有完整稿可直接整理并注明来源，跳过下载、装依赖和模型推理。简介、节选和时间线只能辅助校对。
+- 对用户直接提供、要求转写的本地音频，直接进入第 3 步。不要把私有内容发给搜索引擎。
 
-## 1. 先搜现成文字稿
+## 2. 获取公开音频
 
-- 用节目名 + 期号/标题 +「文字稿 / 逐字稿 / transcript」搜一遍，也看看节目官网、公众号、shownotes 里有没有全文。
-- 只有精读摘录、节目简介、时间线的不算完整文字稿，不能冒充全文交付；但 shownotes 的时间线和提到的作品/人物清单要留作第 4 步的整理骨架。
-- 找到现成稿也要核对期号、发布日期、时长是否对得上，确认无误再交付，并注明来源。
-
-## 2. 提取音频直链并下载
-
-### 小宇宙
-
-单集页面 HTML 里就嵌着音频直链，不用登录：
+- 优先用该集 RSS 的 `<enclosure>`。小宇宙单集页可解析 `__NEXT_DATA__` 的当前单集对象，查找音频地址及 `duration`。核对单集 ID，避免取到推荐节目或试听片段。找旧集可用 Apple Podcasts 的 iTunes Lookup 或节目 RSS。
+- 每集单独建工作目录。先复用已核对的文件。首次下载写入临时文件，成功后改名。下例的 `URL` 是音频直链。
 
 ```sh
-curl -sL -A "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)" \
-  "https://www.xiaoyuzhoufm.com/episode/<episode_id>" -o /tmp/episode.html
-grep -o '<title>[^<]*</title>' /tmp/episode.html          # 节目标题
-grep -oE 'https://[^"]*\.(m4a|mp3)[^"]*' /tmp/episode.html | head -5   # 音频直链，一般在 media.xyzcdn.net
+curl -fLsS --retry 2 --connect-timeout 15 "$URL" -o audio.part &&
+  ffprobe -v error -show_entries format=duration -of csv=p=0 audio.part &&
+  mv audio.part audio.media
 ```
 
-页面里的 `__NEXT_DATA__` JSON 还能挖到 `duration`（秒）等元数据。shownotes（时间线、提到的作品）搜节目名或看 EarsOnMe、Skribe 等聚合站的单集页。
+核对时长与节目页是否相符。下载不全、时长异常或收到网页时先排查来源。不要在日志或稿件里保留带临时凭证的直链。
 
-节目主页的 `__NEXT_DATA__` 通常只含最近若干期；要找更早的单集，可以用 Apple Podcasts 的 iTunes Lookup API（`https://itunes.apple.com/lookup?id=<podcast_id>&entity=podcastEpisode&limit=200`）拿到标题和发布时间列表，再按标题搜小宇宙单集页，或直接用 RSS feed 的 `<enclosure>` 音频直链。
+## 3. 在 CPU 沙箱转写
 
-### 其他平台
+使用随技能提供的 `scripts/transcribe.py`，直接传入原始音频。把 `SKILL_DIR` 设为此 SKILL.md 所在目录的绝对路径，`AUDIO` 设为实际文件路径。在该集工作目录运行。无需另存整期 WAV，也无需重写切块脚本。
 
-- 同理：curl 页面后 grep `.m4a` / `.mp3` / `.aac` 直链；有 RSS feed 的直接从 feed 的 `<enclosure>` 取音频 URL，最稳。
-- 只下公开可访问的音频。需要登录、付费、会员才能听的，不绕过、不借用用户的账号，停下来如实说明卡点。
-
-### 下载与落位
+如果平台只导入了 SKILL.md，缺少脚本，使用下面的命令从本仓库固定版本取回并校验。校验失败时停止使用这份下载，改用完整技能包。已带脚本的安装跳过这一步。
 
 ```sh
-mkdir -p podcasts-transcripts/<节目slug-期号>
-curl -sL "<音频直链>" -o podcasts-transcripts/<节目slug-期号>/audio.m4a
-ffprobe -v error -show_entries format=duration -of csv=p=0 <audio.m4a>   # 核对时长
+SKILL_DIR="$PWD/.podcast-transcript"
+python3 - "$SKILL_DIR" <<'PY'
+import hashlib, pathlib, sys, urllib.request
+url = "https://raw.githubusercontent.com/Julian-lab-creator/podcast-transcript-skill/d227438933a6711247a2a8cf9e19f7f2a3c47156/scripts/transcribe.py"
+with urllib.request.urlopen(url, timeout=30) as response:
+    data = response.read()
+if hashlib.sha256(data).hexdigest() != "2d129b8daa6903c12bdc0947665e044d87ff16e84cea007cfa16d2afd2593bc0":
+    raise SystemExit("脚本校验失败")
+target = pathlib.Path(sys.argv[1]) / "scripts" / "transcribe.py"
+target.parent.mkdir(parents=True, exist_ok=True)
+target.write_bytes(data)
+PY
 ```
 
-## 3. 本地转录（faster-whisper）
-
-### 环境准备
-
-- 建一个本地 venv 装 faster-whisper：`python3 -m venv venv-whisper && venv-whisper/bin/pip install faster-whisper`
-- 模型用 `Systran/faster-whisper-small`（约 464MB，int8 量化，中文够用），下到本地模型目录，如 `models/whisper-small`。
-- HuggingFace 匿名下载可能被限流（429，IP 配额）。小文件能下，`model.bin`（462MB）可以改从 ModelScope 镜像下：`https://modelscope.cn/models/Systran/faster-whisper-small/resolve/master/model.bin`，其余小文件（config.json、tokenizer.json 等）从 HuggingFace 下。
-- venv 和模型放在持久目录里，下次直接复用，不要每期重下。
-
-### 转录前预处理
-
-先转 16kHz 单声道 wav，模型吃这个最稳，也省内存：
+有 Python 3.10+、FFmpeg 和 uv 时，普通话节目默认用 SenseVoiceSmall int8。
 
 ```sh
-ffmpeg -i audio.m4a -ar 16000 -ac 1 audio-16k.wav
+uv run --no-project --with 'sherpa-onnx==1.13.8' --with 'numpy>=1.24' \
+  python "$SKILL_DIR/scripts/transcribe.py" "$AUDIO" --out asr
 ```
 
-### 转录脚本（自写切块，不要用带上下文的 helper）
+没有 uv 时，复用已有的独立 Python 环境。首次缺包可按下例安装，沙箱清空后需重新准备。缓存目录须可写，有持久工作区时优先放在那里。
 
-**幻觉坑（实测）**：把上文作 `initial_prompt` 喂上下文的分块 helper，中文播客会陷入重复幻觉——一句话无限循环（如「请问我能帮助你的职业吗？」刷屏）。`initial_prompt` 还可能被当正文吐出来。所以自写切块脚本：wave 读 16k wav → numpy float32 → `WhisperModel`，按 5 分钟切块、逐块落盘 jsonl（start/end/text），中断后从已完成块续跑。
-
-**关键参数**：`language="zh", beam_size=5, vad_filter=True, condition_on_previous_text=False`。不关 `condition_on_previous_text` 就会循环；中文节目务必指定 `language="zh"`，不要让它自动猜；不要加 `initial_prompt`。
-
-参考实现：
-
-```python
-import wave, json, os
-import numpy as np
-from faster_whisper import WhisperModel
-
-WAV = "audio-16k.wav"
-OUT = "transcript.jsonl"
-CHUNK = 300  # 5 分钟一块
-
-done = set()
-if os.path.exists(OUT):
-    for line in open(OUT):
-        done.add(json.loads(line)["start"])
-
-w = wave.open(WAV)
-sr = w.getframerate()  # 应为 16000
-frames = w.readframes(w.getnframes())
-audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-duration = len(audio) / sr
-
-model = WhisperModel("models/whisper-small", device="cpu", compute_type="int8", cpu_threads=4)
-
-with open(OUT, "a") as f:
-    t = 0
-    while t < duration:
-        if t not in done:
-            seg = audio[int(t * sr): int((t + CHUNK) * sr)]
-            segments, _ = model.transcribe(
-                seg,
-                language="zh",
-                beam_size=5,
-                vad_filter=True,
-                condition_on_previous_text=False,
-            )
-            text = "".join(s.text for s in segments)
-            f.write(json.dumps({"start": t, "end": min(t + CHUNK, duration), "text": text},
-                               ensure_ascii=False) + "\n")
-            f.flush()
-        t += CHUNK
+```sh
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/podcast-transcript"
+test -x "$CACHE/venv/bin/python" || python3 -m venv "$CACHE/venv"
+PY="$CACHE/venv/bin/python"
+"$PY" -c 'import numpy, sherpa_onnx' 2>/dev/null ||
+  "$PY" -m pip install --only-binary=:all: 'numpy>=1.24' 'sherpa-onnx==1.13.8'
+"$PY" "$SKILL_DIR/scripts/transcribe.py" "$AUDIO" --out asr
 ```
 
-### 资源约束（重要）
+- 首次运行自动下载并校验模型，后续复用。可用 `--model-dir 目录` 指定持久模型目录。模型备齐后加 `--offline` 禁止脚本下载模型。一次只开一个转写进程。等候时可整理时间线、核对专名或校对已完成部分。
+- 每块最多 300 秒，处理完立即保存。超时或中断后原命令续跑。若单次执行时间很短，从一开始就加 `--chunk-seconds 60 --max-chunks 1`，每次新增一块转写。该参数限制新增识别量，FFmpeg 为校验断点会额外读取少量音频，定位不准时会从头解码并跳过已识别的内容。若平台对输入文件时长本身设了硬上限，先在停顿处分成符合上限的独立文件，分别转写，合并时加回每段起始时间并复核接缝。检查 `asr/report.json`，`partial` 要继续，`complete` 只表示音频已解码到结尾。换音频、模型或块长用新输出目录。不要删除旧断点。
+- 若 SenseVoice 不可用、用户要求原引擎或已有 Whisper 模型且只转很短的片段，可换回 faster-whisper small int8。使用独立输出目录。保留中文、VAD、beam 5 和 `condition_on_previous_text=False`，不传上文或提示词。若无 uv，在独立环境安装 `faster-whisper==1.2.1`，再运行下面的 Python 命令。已有模型可追加 `--model-dir /实际模型目录 --offline`。
 
-- small int8 单进程在 4 核 / 8GB 内存的机器上能跑；不要并发开多个转录进程，也不要同时跑其他吃内存的活。
-- 长音频（40 分钟以上）靠切块逐块推进，不要整段喂给模型。
-- OOM 就降模型（base / tiny），或减小切块时长；先减并发再重试。
-- 转录是 CPU 瓶颈：开多 agent 并行不能加速转录本身，只适合把「查 shownotes、整理校对」这类活并行掉。报进度时说清瓶颈在哪，不要承诺赶工时间。
-- 速度参考：4 核 small int8 约 0.5 倍速，42 分钟音频转录约 23 分钟。开头/间奏/片尾的音乐段 VAD 会跳过或转出歌词，整理时标 [音乐间奏]/[片尾曲]；覆盖核对时差额要能用音乐段解释。
+```sh
+uv run --no-project --with 'faster-whisper==1.2.1' \
+  python "$SKILL_DIR/scripts/transcribe.py" "$AUDIO" --out asr-whisper --engine whisper
+```
 
-## 4. 整理规范
+## 4. 核对并交付
 
-成品是「机器转录 + 人工校对整理」，不是把 ASR 原文原样甩出去：
-
-- **文件头**：标题、节目信息（播客名、期号、发布日期、时长、原链接），一句话说明这是机器转录并经校对整理。
-- **内容提要**：开头 3–5 句，讲清这期谈了什么、核心观点。
-- **分章节**：按官方 shownotes 时间线切分，章节标题带时间戳（如 `## 14:42 章节标题`）；shownotes 没时间线时按话题转折切，并标注大致时间。
-- **正文**：分段、加标点，尽量保留原话和口语质感；只删无意义的重复口头禅，不改写观点、不润色成文章腔。多人闲谈区分不了说话人就不要硬标。
-- **校对专有名词**：人名、书名、作品名、机构名按 shownotes 和常识核对。ASR 把名字听错是常态，交付前逐个过一遍节目提到的人和作品。
-- **存疑标注**：听不清、拿不准的词标 `[听不清]`，不要编造、不要用通顺的故事掩盖没把握的细节。
-- **结尾清单**：附节目中提到的作品/人物清单（shownotes 有就以它为准补全）。
-- **覆盖核对**：确认文字稿覆盖全程（对照时长和最后时间戳），缺段要说明，不要把 partial 当 complete 交付。
-
-## 5. 成品与交付
-
-- 成品文件命名：`<节目名><期号>-<标题>-文字稿.md`，放在用户指定的位置（没指定就放当前工作目录或约定的交付目录）。
-- 中间文件（音频、wav、transcript 分块）留在工作目录，不要和成品混放。
-- 交付时报告：成品路径、总字数、用的模型、是否完整覆盖全程、存疑处（`[听不清]`）数量。不要把整篇文字稿贴进聊天。
-
-## 6. 限制
-
-- 不付费、不使用需要用户账号/登录态的转录服务；本地跑不通就如实报告卡点（内存、模型、时长），不擅自换付费方案。
-- 不绕过付费墙、会员限制和平台的访问控制；只处理公开可访问的音频和用户自己提供的文件。
-- 版权内容（播客原文）只供用户个人阅读使用，不外传、不公开发布、不上传到第三方文件托管。
-- 转录质量有上限：small 模型对口音、多人抢话、背景音乐段落容易出错，存疑处必须标注；宁可标 `[听不清]` 也不要猜。
+1. 按 `timeline.txt` 的分段时间定位原音，按官方时间线分章，无时间线时按话题转折标大致时间。时间戳是片段的近似范围。需要兼容旧流程时读取 `transcript.jsonl` 的 `start/end/text`。
+2. 把 `report.json` 的 `processed_seconds` 与实际时长、节目页对照。逐项核对 `review_gaps_5s` 中至少 5 秒没有文字的区间，抽查首尾、跨块接缝和专名。全空、漏段或重复要排查，可用 FFmpeg 单独截取疑点并换引擎复核，无需重跑整期。确认音乐后标 `[音乐间奏]`、`[片尾曲]`，漏转或无法核实的区间如实标明。不要把部分稿当全文。
+3. 文件头写标题、节目信息、来源和实际校对方式。给出 3–5 句提要。章节用 `## 14:42 章节标题`。正文保留原话、观点与口语质感，分段补标点，只删无意义重复。不确定说话人时不要硬标。按 shownotes 校对人名、作品名、机构名和数字。听不清写 `[听不清]`，不猜。末尾附作品和人物清单。
+4. 交付 `<节目名><期号>-<标题>-文字稿.md`，放到用户指定位置或约定交付目录。音频、模型和断点留在工作区。报告文件路径、字数、模型或现成稿来源、覆盖范围、未核实区间及 `[听不清]` 数量。仅供个人阅读检索，不在聊天里贴全文或公开发布。

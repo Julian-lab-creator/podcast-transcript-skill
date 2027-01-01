@@ -1,53 +1,71 @@
-# podcast-transcript-skill
+# podcast-transcript
 
-把一期播客整理成可读、可检索的中文文字稿的 Agent Skill。
+为 Muse、Dot 等能运行 Python 的智能体整理中文播客文字稿。提供单集链接或本地音频，先查找并核对官方全文，缺稿时在当前执行环境的 CPU 上转录。按 shownotes 分章、校对专有名词和存疑处，交付 Markdown。
 
-给 AI 智能体一个播客链接（小宇宙、Apple Podcasts、Spotify、喜马拉雅等）或音频文件，它会：先搜现成文字稿，没有则提取音频直链下载，本地用 faster-whisper 转录，再按 shownotes 时间线分章节、校对专有名词、标注听不清处，交付一份结构完整的 Markdown 文字稿。
-
-## 适用场景
-
-- 想把听过的播客存成文字，方便检索、引用、做笔记
-- 播客没有官方文字稿，只有音频
-- 需要逐字稿但不想付费、不用云端转录服务（全本地跑，音频不出机器）
-- 批量整理一个节目的多期单集，沉淀成个人知识库
+默认使用 [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) 的 [sherpa-onnx int8 版本](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html) 和 Silero VAD。可切回 [faster-whisper](https://github.com/SYSTRAN/faster-whisper) small int8。两者都无需 GPU 或付费转写服务。
 
 ## 安装
-
-用 skills CLI 安装（推荐）：
 
 ```sh
 npx skills add Julian-lab-creator/podcast-transcript-skill
 ```
 
-或手动安装：把本仓库的 `SKILL.md` 复制到你的智能体技能目录下（具体路径取决于所用工具，如 `~/.muse/skills/podcast-transcript/SKILL.md` 或项目内的技能目录）。
+手动安装时，把 `SKILL.md` 和 `scripts/transcribe.py` 放入同一个 `podcast-transcript/` 技能目录，保留 `scripts/` 层级。如果平台只读取 SKILL.md，技能会从本仓库的固定提交获取脚本，核对 SHA-256 后再使用。确认智能体能在沙箱里读取这两个文件并运行 Python 3.10+、FFmpeg 和 ffprobe。
 
-## 依赖
+## 直接试跑
 
-- **ffmpeg**（含 ffprobe）：音频转 16kHz 单声道 wav、核对时长
-- **Python 3** + **faster-whisper**：本地转录，建议装在独立 venv 里
-- **模型**：`Systran/faster-whisper-small`（约 464MB），从 HuggingFace 下载；被限流时 `model.bin` 可走 ModelScope 镜像（技能文件里有地址）
+在仓库根目录运行。下例只生成可复用的转写中间稿，分章与校对由智能体按 [SKILL.md](SKILL.md) 完成。
 
-## 流程概览
+```sh
+uv run --no-project --with 'sherpa-onnx==1.13.8' --with 'numpy>=1.24' \
+  python scripts/transcribe.py episode.m4a --out work/episode
+```
 
-1. **先搜现成稿**：节目名 + 期号 +「文字稿」搜一遍，有完整稿直接用并核对；只有摘录的不算，但 shownotes 时间线留作整理骨架。
-2. **提取音频直链**：小宇宙单集页 HTML 里嵌着音频直链（media.xyzcdn.net），curl + grep 即可，不用登录；其他平台同理，或用 RSS `<enclosure>`。
-3. **本地转录**：转 16k wav，自写 5 分钟切块脚本逐块落盘（断点续跑），关键参数 `condition_on_previous_text=False`——不关这个，中文播客会陷入重复幻觉循环。
-4. **整理校对**：按 shownotes 时间线分章节带时间戳，分段标点保留原话，校对人名书名，听不清标 `[听不清]` 不编造，结尾附作品/人物清单。
-5. **交付**：Markdown 成品 + 报告（字数、覆盖范围、存疑处数量）。
+没有 uv 时，可在独立虚拟环境里安装 `numpy>=1.24` 和 `sherpa-onnx==1.13.8`，然后直接执行上面的 `python` 命令。首次会下载约 240 MB 模型文件并校验 SHA-256。默认缓存位于 `$XDG_CACHE_HOME/podcast-transcript/` 或 `~/.cache/podcast-transcript/`。两个云端环境各自缓存。临时沙箱重建后需要重新准备，也可以用 `--model-dir` 指向持久目录，文件齐备后加 `--offline`。
 
-## 实测数据
+### 长音频与执行超时
 
-- 42 分钟中文独白播客，4 核 CPU、faster-whisper small int8，转录约 23 分钟（约 0.5 倍速），全文约 1.3 万字
-- 独白清晰可读；专有名词需人工校对一遍；英文短语、含糊词是主要存疑来源
-- 音乐间奏/片尾曲会被 VAD 跳过或转出歌词，整理时标注即可
+- FFmpeg 按需输出 16 kHz 单声道 PCM。脚本在低能量区间切分，每块最多 300 秒，识别模型在进程内只加载一次。默认最多用 4 个线程，参考 CPU 亲和性和常见 Linux 容器配额。可用 `--threads 2` 限制线程。
+- 中断后原命令重跑，已提交的块直接复用。脚本尝试从断点前 2 秒开始解码，核对前一块末尾 1 秒的 PCM 数据。若末尾是常量或跳转不准，会从头解码并跳过已识别的内容。沙箱单次限时很短时，从首次运行就指定 `--chunk-seconds 60 --max-chunks 1`，每次只新增一块识别结果。重复执行直到 `report.json` 显示 `complete`。保留输出目录中的 `checkpoint.json`。复用断点时不要改变音频、块长或识别配置。
+- 需要原引擎时使用下例。保留中文、beam 5、VAD、关闭上文条件和无提示词的设置。已有 CTranslate2 模型可追加 `--model-dir /path/to/whisper-small --offline`。引擎不同要分开存放结果。
 
-## 限制与版权
+```sh
+uv run --no-project --with 'faster-whisper==1.2.1' \
+  python scripts/transcribe.py episode.m4a --engine whisper --out work/episode-whisper
+```
 
-- 只处理公开可访问的音频和用户自己提供的文件；不绕过付费墙、会员限制和平台访问控制，不使用需要登录态的转录服务
-- 文字稿是播客原文的转录，版权归原作者/节目方所有，仅供个人阅读、检索使用，请勿公开发布或商用
-- 转录质量有上限：small 模型对口音、多人抢话、背景音乐段落容易出错；存疑处技能会标注 `[听不清]`，不会猜
-- 转录是 CPU 瓶颈，多开 agent 并行不能加速转录本身
+| 输出文件 | 用途 |
+| --- | --- |
+| `timeline.txt` | 按片段读稿和定位原音，时间为近似范围，保留毫秒以区分接缝 |
+| `transcript.jsonl` | 每块一行，保留原有的 `start`、`end`、`text` 三个字段，单位为秒 |
+| `report.json` | 查看处理进度、最后有文字的片段终点和至少 5 秒的无文字区间 |
+| `checkpoint.json` | 保存音频校验值、转录配置与分段结果，供自动续跑 |
 
-## License
+`complete` 表示输入已解码到结尾。静音、人声检测漏判、截短的源文件都可能留下缺口。交付前对照节目时长，抽查开头、结尾、接缝、人名和数字，复核 `review_gaps_5s`。无法辨认的词标 `[听不清]`。
 
-MIT，见 [LICENSE](LICENSE)。
+## CPU 对照测试
+
+在 Apple M5 上的 Linux ARM64 虚拟机内顺序运行。未直接测量 Muse 或 Dot 的生产沙箱。每项都从新进程启动，使用相同的 16 kHz 单声道 WAV 和已缓存权重。计时包含模型加载、识别和写文件，不含下载、安装、检索与校对。这是小样本实测，实际沙箱的处理器、配额和缓存会影响耗时。
+
+| 音频 | 配置 | 原版 Whisper | 新版 SenseVoiceSmall | 加速比 | 字错率，原版 → 新版 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 4 分 56 秒朗读 | 4 核 / 4 GB | 34.49 秒 | 4.96 秒 | 6.95× | 11.46% → 9.13% |
+| 5 分钟会议 | 4 核 / 4 GB | 29.58 秒 | 5.02 秒 | 5.89× | 26.06% → 13.23% |
+| 39 分 23 秒会议 | 4 核 / 4 GB | 323.93 秒 | 34.60 秒 | 9.36× | 39.83% → 25.16% |
+| 5 分钟会议 | 2 核 / 2 GB | 33.78 秒 | 10.22 秒 | 3.30× | 26.06% → 13.23% |
+
+全长会议的进程峰值常驻内存从 1831 MiB 降至 679 MiB。表中记录最终脚本每项的一次实测。另一次使用相同识别配置的全长测试用时 36.71 秒，字错率相同。双核五分钟样本另一次为 34.44 秒降至 7.70 秒，显示了计时波动。多人重叠发言仍有较多识别错误，需复听校对。
+
+- 原版使用[旧版 SKILL.md](https://github.com/Julian-lab-creator/podcast-transcript-skill/blob/fd7c79adf101c80f1b4a238bdae3e892dd6e002f/SKILL.md) 中的示例，搭配 faster-whisper 1.2.1、CTranslate2 4.9.5、small int8、beam 5。新版使用本仓库脚本、sherpa-onnx 1.13.8、SenseVoiceSmall int8 和 Silero VAD。Python 3.12.14，NumPy 2.6.0。两版使用相同线程数。双核组将旧示例的固定线程数改为 2。
+- [AISHELL-1](https://www.openslr.org/33/) 取 S0002、S0003、S0004 各前 20 条有标注的录音，按文件名排序并交替拼接。[AISHELL-4](https://www.openslr.org/111/) 使用测试集 L_R003S01C02 第一个声道。五分钟样本取自同一场会议开头，与全长样本重叠。两套语料均由北京希尔贝壳提供。仓库未包含录音和原文。
+- 字错率按编辑距离除以参考字符数。文本统一简繁、大小写和 Unicode 兼容形式，保留字母、数字和汉字，去除标点、空白及标注标签，不统一阿拉伯数字与中文数词。多人同时说话按起始时间排列，五分钟截点按标注区间中点取舍。分数仅用于同样本对照，不代表任意播客或官方评测结果。
+
+## 隐私与许可
+
+仅处理用户提供或公开可听的音频，不绕过付费墙和访问控制。模型在运行脚本的机器上推理。使用云端智能体时，原音及中间文件会留在该沙箱，脚本不把它们发送给外部转写服务。文字稿仅供个人阅读和检索，不外传或公开发布。
+
+仓库代码采用 [MIT](LICENSE)。第三方模型权重不随技能分发，使用时遵循各自条款，参见 [SenseVoiceSmall 模型说明](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)、[Silero VAD](https://github.com/snakers4/silero-vad) 和 [Whisper small](https://huggingface.co/Systran/faster-whisper-small)。
+
+## 开发验证
+
+已安装 NumPy 和 FFmpeg 后，可在仓库根目录运行 `python -m unittest discover -s tests -v`。测试使用临时文件，无需联网下载模型。
